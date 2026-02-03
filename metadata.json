@@ -1,0 +1,5 @@
+{
+  "name": "Smart PC Builder",
+  "description": "An AI-powered application to build PC configurations based on inventory data, budget, and specific user requirements, optimizing for warehouse logic and urgency.",
+  "requestFramePermissions": []
+}
