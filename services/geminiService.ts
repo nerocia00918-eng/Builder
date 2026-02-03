@@ -1,16 +1,12 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { BuildRequest, BuildResult, InventoryItem, Promotion, SearchMode, OptimizationStrategy } from "../types";
 
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+// Note: ai instance is now created per request to support dynamic API keys
 
 // --- OPTIMIZATION HELPERS ---
 
 /**
  * Filters inventory to reduce context size sent to AI.
- * 1. Filter by category keywords based on mode.
- * 2. Filter by budget relevance (don't send 50M item for 10M budget).
- * 3. Prioritize preferred warehouses.
- * 4. Limit results per category.
  */
 const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequest): string => {
   const isPreferredWarehouse = (code: string) => {
@@ -57,8 +53,7 @@ const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequ
      relevantItems = inventory.filter(i => i.productName.toLowerCase().includes(searchStr));
   } else {
     // PC_BUILD or SMART_MATCH
-    // We need a mix of components. 
-    // Optimization: Group by category and take top 20 scored items per category.
+    // Optimization: Group by category and take top 30 scored items per category.
     const categories = ['cpu', 'main', 'vga', 'ram', 'ssd', 'psu', 'case', 'screen'];
     const categorizedItems: Record<string, InventoryItem[]> = {};
 
@@ -96,9 +91,17 @@ const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequ
 export const generatePCBuild = async (
   request: BuildRequest,
   inventory: InventoryItem[],
-  promotions: Promotion[]
+  promotions: Promotion[],
+  apiKey: string // Added apiKey parameter
 ): Promise<BuildResult> => {
   
+  if (!apiKey) {
+      throw new Error("API Key is missing. Please configure it in settings.");
+  }
+
+  // Initialize AI with the provided key
+  const ai = new GoogleGenAI({ apiKey: apiKey });
+
   // 1. Optimize Inventory Context (Crucial for Speed)
   const inventoryCSV = optimizeInventoryContext(inventory, request);
 
