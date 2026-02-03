@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { BuildResult, InventoryItem, SearchMode, BuildComponent, ComponentAlternative } from '../types';
-import { MapPin, Package, Copy, ClipboardCheck, AlertTriangle, HelpCircle, Gift, ListChecks, Filter, Truck, ArrowRight, RefreshCw, ArrowUpCircle, Check, CheckCircle2 } from 'lucide-react';
+import { MapPin, Package, Copy, ClipboardCheck, AlertTriangle, HelpCircle, Gift, ListChecks, Filter, Truck, ArrowRight, RefreshCw, ArrowUpCircle, Check, CheckCircle2, ShieldCheck, Gauge, TrendingUp } from 'lucide-react';
 
 interface ResultDisplayProps {
   result: BuildResult | null;
@@ -12,17 +12,14 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
   const [copiedAll, setCopiedAll] = useState(false);
   const [warehouseFilter, setWarehouseFilter] = useState<string>('all');
   
-  // State to hold the currently displayed components (allows swapping)
   const [displayedComponents, setDisplayedComponents] = useState<BuildComponent[]>([]);
 
-  // Initialize displayed components when result changes
   useEffect(() => {
     if (result?.components) {
         setDisplayedComponents(result.components);
     }
   }, [result]);
 
-  // Recalculate total price based on displayed components
   const currentTotalPrice = useMemo(() => {
     return displayedComponents.reduce((sum, comp) => sum + (comp.price * comp.quantity), 0);
   }, [displayedComponents]);
@@ -42,7 +39,6 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
     const newComponents = [...displayedComponents];
     const original = newComponents[index];
     
-    // Convert alternative to BuildComponent format
     const swappedComponent: BuildComponent = {
         ...original,
         productName: alternative.productName,
@@ -50,9 +46,8 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
         warehouseCode: alternative.warehouseCode,
         quantity: alternative.quantity,
         price: alternative.price,
-        reason: alternative.reason, // Use alternative reason (e.g., Upgrade)
+        reason: alternative.reason, 
         transferInfo: alternative.transferInfo,
-        // Store original as an alternative so we can swap back if needed
         alternatives: [
             ...(original.alternatives || []).filter(a => a.productCode !== alternative.productCode),
             {
@@ -150,6 +145,41 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
                 )}
             </div>
         )}
+
+        {/* Compatibility & Performance Analysis Section */}
+        <div className="p-4 bg-slate-50/50 border-b border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-4">
+            {result.compatibilityAnalysis && (
+                <div className="bg-white p-3 rounded border border-slate-200 shadow-sm">
+                    <h4 className="text-sm font-bold text-slate-700 flex items-center gap-2 mb-2">
+                        <ShieldCheck className="w-4 h-4 text-green-600" /> Kiểm tra tương thích
+                    </h4>
+                    <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-line">{result.compatibilityAnalysis}</p>
+                </div>
+            )}
+            
+            {result.performanceAnalysis && result.performanceAnalysis.length > 0 && (
+                <div className="bg-white p-3 rounded border border-slate-200 shadow-sm">
+                    <h4 className="text-sm font-bold text-slate-700 flex items-center gap-2 mb-2">
+                        <Gauge className="w-4 h-4 text-purple-600" /> Hiệu năng dự kiến
+                    </h4>
+                    <div className="space-y-2">
+                        {result.performanceAnalysis.map((item, idx) => (
+                            <div key={idx} className="border-b border-slate-100 last:border-0 pb-1 mb-1">
+                                <div className="flex justify-between items-start">
+                                    <span className="text-xs font-bold text-slate-800">{item.softwareName}</span>
+                                    <span className="text-xs font-medium text-green-600 bg-green-50 px-1.5 rounded">{item.estimatedPerformance}</span>
+                                </div>
+                                {item.upgradeSuggestion && (
+                                    <div className="text-[10px] text-amber-600 flex items-start gap-1 mt-1">
+                                        <TrendingUp className="w-3 h-3 shrink-0" /> {item.upgradeSuggestion}
+                                    </div>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
+        </div>
 
         <div className="p-3 bg-white border-b border-slate-100 flex items-center gap-2">
             <Filter className="w-4 h-4 text-slate-400" />

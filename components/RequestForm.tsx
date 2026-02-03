@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { BuildRequest, UrgencyLevel, SearchMode, OptimizationStrategy } from '../types';
-import { Clock, Zap, Monitor, Wifi, Printer, MousePointer, Info, Fan, Layers, Palette, Laptop, PcCase, Speaker, Link as LinkIcon, Truck, Banknote, BrainCircuit, Image as ImageIcon, FileText } from 'lucide-react';
+import { Clock, Zap, Monitor, Wifi, Printer, MousePointer, Info, Fan, Layers, Palette, Laptop, PcCase, Speaker, Link as LinkIcon, Truck, Banknote, BrainCircuit, Image as ImageIcon, FileText, Cpu, Gamepad2, Database } from 'lucide-react';
 
 interface RequestFormProps {
   onSubmit: (request: BuildRequest) => void;
@@ -19,6 +19,12 @@ const RequestForm: React.FC<RequestFormProps> = ({ onSubmit, isProcessing, inven
     rawInput: '',
     requirementsImage: '',
     
+    // New defaults
+    platformPreference: 'auto',
+    gpuPreference: 'auto',
+    targetSoftware: '',
+    needsSecondaryStorage: false,
+
     usage: '',
     budget: 15000000,
     
@@ -225,6 +231,56 @@ const RequestForm: React.FC<RequestFormProps> = ({ onSubmit, isProcessing, inven
                         </div>
                     </div>
 
+                    {/* Platform & GPU Preferences (Only for PC Build) */}
+                    {activeTab === SearchMode.PC_BUILD && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 animate-fade-in bg-slate-50 p-3 rounded-md border border-slate-200">
+                             <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1 flex items-center gap-1">
+                                    <Cpu className="w-4 h-4 text-blue-500" /> Ưu tiên CPU
+                                </label>
+                                <select 
+                                    name="platformPreference" 
+                                    value={formData.platformPreference} 
+                                    onChange={handleChange} 
+                                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                                >
+                                    <option value="auto">AI Tự Động (Tối ưu nhất)</option>
+                                    <option value="intel">Intel (Core i3, i5, i7...)</option>
+                                    <option value="amd">AMD (Ryzen 5, 7, 9...)</option>
+                                </select>
+                             </div>
+                             <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1 flex items-center gap-1">
+                                    <Monitor className="w-4 h-4 text-green-500" /> Ưu tiên VGA
+                                </label>
+                                <select 
+                                    name="gpuPreference" 
+                                    value={formData.gpuPreference} 
+                                    onChange={handleChange} 
+                                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                                >
+                                    <option value="auto">AI Tự Động (Tối ưu nhất)</option>
+                                    <option value="nvidia">NVIDIA (RTX 30xx, 40xx...)</option>
+                                    <option value="amd">AMD (Radeon RX...)</option>
+                                </select>
+                             </div>
+                             
+                             <div className="md:col-span-2">
+                                <label className="block text-sm font-medium text-slate-700 mb-1 flex items-center gap-1">
+                                    <Gamepad2 className="w-4 h-4 text-purple-500" /> Game / Phần mềm cụ thể (Để check FPS)
+                                </label>
+                                <input
+                                    type="text"
+                                    name="targetSoftware"
+                                    value={formData.targetSoftware}
+                                    onChange={handleChange}
+                                    placeholder="VD: Valorant, CS2, GTA V, Adobe Premiere..."
+                                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                                />
+                             </div>
+                        </div>
+                    )}
+
                     {/* Laptop Specific */}
                     {activeTab === SearchMode.LAPTOP && (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 animate-fade-in">
@@ -290,6 +346,12 @@ const RequestForm: React.FC<RequestFormProps> = ({ onSubmit, isProcessing, inven
                             </div>
                             
                             <div className="flex flex-wrap gap-4">
+                                <div className="flex items-center">
+                                    <input type="checkbox" id="needsSecondaryStorage" name="needsSecondaryStorage" checked={formData.needsSecondaryStorage} onChange={handleChange} className="h-4 w-4 text-blue-600 rounded" />
+                                    <label htmlFor="needsSecondaryStorage" className="ml-2 text-sm text-slate-700 font-medium flex items-center gap-1">
+                                        <Database className="w-3 h-3 text-slate-500" /> Lắp thêm ổ cứng thứ 2 (Lưu dữ liệu)
+                                    </label>
+                                </div>
                                 <div className="flex items-center">
                                     <input type="checkbox" id="needsWifiBluetooth" name="needsWifiBluetooth" checked={formData.needsWifiBluetooth} onChange={handleChange} className="h-4 w-4 text-blue-600 rounded" />
                                     <label htmlFor="needsWifiBluetooth" className="ml-2 text-sm text-slate-700">Wifi/Bluetooth</label>

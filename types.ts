@@ -17,12 +17,12 @@ export enum SearchMode {
   PC_BUILD = 'pc_build',
   LAPTOP = 'laptop',
   COMPONENT = 'component',
-  SMART_MATCH = 'smart_match' // New mode for image/text analysis
+  SMART_MATCH = 'smart_match' 
 }
 
 export enum OptimizationStrategy {
-  SPEED = 'speed', // Prioritize 01.TT.2B, BT regardless of price (within reason)
-  PRICE = 'price'  // Prioritize lower price even if in warehouse 64
+  SPEED = 'speed', 
+  PRICE = 'price'  
 }
 
 export interface Promotion {
@@ -38,9 +38,15 @@ export interface BuildRequest {
   optimizationStrategy: OptimizationStrategy;
   promoContext: string; 
   
-  // New Multimodal Inputs
-  rawInput?: string; // Natural language description
-  requirementsImage?: string; // Base64 string of the uploaded image
+  // Multimodal Inputs
+  rawInput?: string; 
+  requirementsImage?: string; 
+
+  // New Preferences
+  platformPreference: 'intel' | 'amd' | 'auto';
+  gpuPreference: 'nvidia' | 'amd' | 'auto';
+  targetSoftware: string; // Comma separated games/apps
+  needsSecondaryStorage: boolean; // Dual drive requirement
 
   // Common
   budget: number;
@@ -102,11 +108,19 @@ export interface BuildComponent {
   alternatives?: ComponentAlternative[]; 
 }
 
+export interface PerformanceMetric {
+  softwareName: string;
+  estimatedPerformance: string; // e.g., "100+ FPS High Settings" or "Render 4K mượt"
+  upgradeSuggestion: string;    // e.g., "Lên RTX 4060 để đạt 144Hz"
+}
+
 export interface BuildResult {
   mode: SearchMode;
   components: BuildComponent[];
   totalPrice: number;
-  analysis: string;
+  analysis: string; // General analysis strategy
+  compatibilityAnalysis: string; // Specific check on Main/Chip/Ram/PSU
+  performanceAnalysis: PerformanceMetric[]; // FPS/Workload analysis
   warnings: string[];
   questions: string[];
   appliedPromotions: string[];
