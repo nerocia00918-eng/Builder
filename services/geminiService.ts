@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { BuildRequest, BuildResult, InventoryItem, Promotion, SearchMode, OptimizationStrategy } from "../types";
+import { BuildRequest, BuildResult, InventoryItem, Promotion, SearchMode, OptimizationStrategy, BuildComponent } from "../types";
 
 // Note: ai instance is now created per request to support dynamic API keys
 
@@ -7,7 +7,7 @@ import { BuildRequest, BuildResult, InventoryItem, Promotion, SearchMode, Optimi
 
 /**
  * Filters inventory to reduce context size sent to AI.
- * UPDATED: Uses specific product code prefixes provided by user logic.
+ * Uses specific product code prefixes provided by user logic.
  */
 const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequest): string => {
   const isPreferredWarehouse = (code: string) => {
@@ -20,18 +20,16 @@ const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequ
     const code = item.productCode.toLowerCase();
     const name = item.productName.toLowerCase();
 
-    // 1. PSU (Nguồn): Code starts with 'p.' OR name has 'nguon'/'psu'
+    // 1. PSU (Nguồn): Code starts with 'p.'
     if (code.startsWith('p.') || name.includes('nguon') || name.includes('psu')) return 'psu';
 
-    // 2. VGA: Code starts with 'v.' OR name has 'vga'/'card'
+    // 2. VGA: Code starts with 'v.'
     if (code.startsWith('v.') || name.includes('vga') || name.includes('card man hinh')) return 'vga';
 
-    // 3. CPU:
-    // Intel: Code starts with 'i.' (i3., i5., i7.)
-    // AMD: Code starts with 'a.r'
+    // 3. CPU: Intel ('i.'), AMD ('a.r')
     if (code.startsWith('i.') || code.startsWith('a.r') || name.includes('cpu') || name.includes('vi xu ly')) return 'cpu';
 
-    // 4. Mainboard: Often has keywords
+    // 4. Mainboard
     if (name.includes('main') || name.includes('bo mach')) return 'main';
 
     // 5. RAM
@@ -49,6 +47,12 @@ const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequ
     // 9. Laptop
     if (code.startsWith('l.') || name.includes('laptop') || name.includes('macbook')) return 'laptop';
 
+    // 10. Cooling (Tản nhiệt): Code starts with 'f.cp'
+    if (code.startsWith('f.cp') || name.includes('tan nhiet') || name.includes('cooler')) return 'cooling';
+
+    // 11. Fan Case: Code starts with 'f.ca'
+    if (code.startsWith('f.ca') || name.includes('fan case') || name.includes('quat case')) return 'fan';
+
     return 'other';
   };
 
@@ -61,6 +65,8 @@ const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequ
     ssd: ['ssd', 'hdd', 'nvme', 'sata'],
     psu: ['nguon', 'psu', 'w'],
     case: ['case', 'vo may'],
+    cooling: ['aio', '240', '360', 'cr-1000', 't400', 'id', 'thermalright'],
+    fan: ['fan', 'prism', 'galaxy', 'kit', 'pack', 'rv', 'reverse'],
     laptop: ['laptop', 'notebook', 'macbook'],
     screen: ['man hinh', 'monitor', 'lcd'],
     other: []
@@ -91,7 +97,6 @@ const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequ
 
   if (request.mode === SearchMode.LAPTOP) {
     relevantItems = inventory.filter(i => getItemCategory(i) === 'laptop');
-    // Further filter by brand if needed
     if (request.laptopBrand) {
         relevantItems = relevantItems.filter(i => i.productName.toLowerCase().includes(request.laptopBrand!.toLowerCase()));
     }
@@ -103,7 +108,7 @@ const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequ
      );
   } else {
     // PC_BUILD or SMART_MATCH
-    const categories = ['cpu', 'main', 'vga', 'ram', 'ssd', 'psu', 'case', 'screen'];
+    const categories = ['cpu', 'main', 'vga', 'ram', 'ssd', 'psu', 'case', 'cooling', 'fan', 'screen'];
     const categorizedItems: Record<string, InventoryItem[]> = {};
     categories.forEach(cat => categorizedItems[cat] = []);
     
@@ -117,7 +122,9 @@ const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequ
 
     // Pick top items per category
     Object.keys(categorizedItems).forEach(cat => {
-      const limit = (cat === 'vga' || cat === 'main' || cat === 'cpu') ? 80 : 40; // Increase limit for core components to ensure finding compatible parts
+      // Limit context to prevent token overflow but ensure variety
+      // Increased limits for cooling and fans to ensure variety (AIO vs Air, RGB vs Non-RGB)
+      const limit = (cat === 'vga' || cat === 'main' || cat === 'cpu') ? 100 : 60; 
       
       const sorted = categorizedItems[cat]
         .map(i => ({ item: i, score: scoreItem(i) }))
@@ -128,7 +135,7 @@ const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequ
     });
   }
 
-  // Final Format
+  // Final Format for AI
   return relevantItems.map(i => 
     `${i.warehouseName}|${i.productCode}|${i.productName}|${i.quantity}|${i.price}`
   ).join('\n');
@@ -146,28 +153,13 @@ export const generatePCBuild = async (
       throw new Error("API Key is missing. Please configure it in settings.");
   }
 
-  // Initialize AI with the provided key
   const ai = new GoogleGenAI({ apiKey: apiKey });
-
-  // 1. Optimize Inventory Context
   const inventoryCSV = optimizeInventoryContext(inventory, request);
 
-  // 2. Prepare Promo Context
-  const today = new Date().toISOString().split('T')[0];
-  const internalPromos = promotions
-    .filter(p => p.isActive && p.startDate <= today && p.endDate >= today)
-    .map(p => `- ${p.content} (Hết hạn: ${p.endDate})`)
-    .join('\n');
-  
-  const externalPromoContext = request.promoContext ? `
-  KHÁCH HÀNG CUNG CẤP THÔNG TIN KHUYẾN MÃI:
-  "${request.promoContext}"
-  ` : "";
-
-  // 3. Define Strategy Prompt
+  // Strategy Text
   const strategyPrompt = request.optimizationStrategy === OptimizationStrategy.SPEED 
-    ? `ƯU TIÊN TỐC ĐỘ: Bằng mọi giá phải lấy hàng ở kho '01.TT.2B', 'BT', 'Tba' nếu có SL > 0. Chỉ lấy kho khác nếu kho ưu tiên HẾT SẠCH.`
-    : `ƯU TIÊN GIÁ: Nếu kho khác (như 64) rẻ hơn kho ưu tiên đáng kể (>50k), hãy đề xuất kho rẻ hơn và ghi chú "Kéo hàng để tiết kiệm".`;
+    ? `ƯU TIÊN TỐC ĐỘ: Ưu tiên lấy hàng ở kho '01.TT.2B', 'BT', 'Tba'.`
+    : `ƯU TIÊN GIÁ: Tìm kho có giá rẻ nhất.`;
 
   let modeInstruction = "";
   if (request.mode === SearchMode.LAPTOP) {
@@ -175,105 +167,82 @@ export const generatePCBuild = async (
   } else if (request.mode === SearchMode.COMPONENT) {
     modeInstruction = `CHẾ ĐỘ MUA LẺ: Tìm linh kiện "${request.componentType}".`;
   } else if (request.mode === SearchMode.SMART_MATCH) {
-    modeInstruction = `CHẾ ĐỘ THÔNG MINH (Smart Match): 
-    - Phân tích HÌNH ẢNH hoặc VĂN BẢN người dùng cung cấp.
-    - Trích xuất cấu hình mong muốn và tìm sản phẩm tương ứng trong kho.
-    - QUAN TRỌNG: Nếu cấu hình người dùng gửi thiếu NGUỒN hoặc VGA RỜI, hãy kiểm tra xem họ có cần không (Gaming cần VGA rời, Văn phòng dùng iGPU ok).`;
+    modeInstruction = `CHẾ ĐỘ SMART MATCH: Phân tích input người dùng và tìm linh kiện tương ứng.`;
   } else {
-    modeInstruction = `CHẾ ĐỘ BUILD PC (QUAN TRỌNG): 
-    Bạn phải chọn ĐẦY ĐỦ 7 món linh kiện sau (Không được thiếu Nguồn hay VGA nếu nhu cầu cần):
-    1. CPU (${request.platformPreference !== 'auto' ? request.platformPreference.toUpperCase() : 'Intel hoặc AMD'})
-    2. MAINBOARD (Đúng Socket)
-    3. RAM (Đúng chuẩn DDR4/DDR5)
-    4. SSD 
-    5. VGA (${request.gpuPreference !== 'auto' ? request.gpuPreference.toUpperCase() : 'Tùy nhu cầu'}. Nếu Gaming/Đồ họa BẮT BUỘC có VGA rời mã bắt đầu bằng 'V.').
-    6. PSU (Nguồn: BẮT BUỘC CÓ. Mã bắt đầu bằng 'P.'. Phải đủ công suất).
-    7. CASE`;
+    modeInstruction = `CHẾ ĐỘ BUILD PC: Chọn đủ các linh kiện cần thiết: CPU, MAIN, RAM, SSD, VGA, PSU, CASE, TẢN NHIỆT (Nếu cần), FAN CASE (Nếu cần).`;
   }
 
-  // Handle Dual Storage
   const secondaryStorageInstruction = request.needsSecondaryStorage 
-    ? `YÊU CẦU ĐẶC BIỆT: Khách cần lắp thêm ổ cứng thứ 2. Hãy chọn thêm 1 SSD hoặc HDD.`
+    ? `YÊU CẦU: Khách cần ổ cứng thứ 2 (HDD/SSD). Hãy chọn thêm.`
     : "";
 
-  const prompt = `
-    Bạn là Chuyên gia Kỹ thuật Phần cứng PC.
+  const coolingRequest = request.coolingPreference === 'aio' ? "BẮT BUỘC CHỌN TẢN NƯỚC (AIO)" : (request.coolingPreference === 'air' ? "ƯU TIÊN TẢN KHÍ" : "Tự động chọn tản nhiệt phù hợp CPU");
 
-    ### 1. NHIỆM VỤ
-    ${modeInstruction}
-    ${secondaryStorageInstruction}
-    
-    Ngân sách: ${request.budget.toLocaleString('vi-VN')} VND.
-    Nhu cầu: ${request.usage}
-    Game/App: ${request.targetSoftware || "Không có"}
-    
-    ### 2. HƯỚNG DẪN GIẢI MÃ MÃ SẢN PHẨM (QUAN TRỌNG ĐỂ CHỌN ĐÚNG)
-    Trong danh sách kho hàng, Mã sản phẩm (Cột 2) tuân theo quy tắc sau:
-    
-    - **NGUỒN (PSU)**: Mã luôn bắt đầu bằng **'P.'**. 
-      + Số trong mã thường chỉ công suất.
-      + Ví dụ: 'P.Acer.AC550...' -> Nguồn Acer 550W.
-      + Ví dụ: 'P.XMT.THOR.T650...' -> Nguồn Xigmatek Thor 650W.
-      + Ví dụ: 'P.SF.Zillion.Bronze.DB750' -> Nguồn SuperFlower 750W.
-    
-    - **VGA (Card màn hình)**: Mã luôn bắt đầu bằng **'V.'**.
-      + Ví dụ: 'V.3050.6G.GG...' -> Card RTX 3050 6GB Gigabyte.
-      + Ví dụ: 'V.1660...' -> GTX 1660.
-    
-    - **CPU**:
-      + Intel bắt đầu bằng **'i.'** (i3., i5., i7...).
-      + AMD bắt đầu bằng **'a.r'**.
+  // SYSTEM INSTRUCTION: Define the Persona and Strict Output Rules
+  const systemInstruction = `
+    Bạn là một API Engine chuyên nghiệp, KHÔNG PHẢI chatbot.
+    Nhiệm vụ của bạn là nhận dữ liệu kho hàng (CSV) và trả về đối tượng JSON cấu hình máy tính.
 
-    ### 3. QUY TẮC TƯƠNG THÍCH (BẮT BUỘC)
-    - **Nguồn (PSU)**: 
-       + Phải chọn sản phẩm có mã bắt đầu bằng 'P.'.
-       + Dựa vào số trong mã để đoán công suất (550, 650, 750...).
-       + RTX 3060/4060 -> Cần nguồn mã có số >= 550 hoặc 600.
-       + RTX 3080/4070 -> Cần nguồn mã có số >= 750.
-    - **VGA**:
-       + Nếu chơi Game/Đồ họa nặng: BẮT BUỘC chọn mã bắt đầu bằng 'V.'.
-       + Nếu chỉ văn phòng: Có thể dùng iGPU của CPU (nếu CPU có).
-    - **RAM & Main**: Main DDR4 không cắm được RAM DDR5.
+    QUY TẮC CỐT LÕI (VI PHẠM LÀ THẤT BẠI):
+    1. **Output phải là JSON thuần túy**, tuân thủ nghiêm ngặt Schema.
+    2. **Mảng 'components' LÀ QUAN TRỌNG NHẤT**: Bạn PHẢI điền danh sách linh kiện vào mảng này.
+    3. **KHÔNG liệt kê linh kiện trong trường 'analysis' hay 'compatibilityAnalysis'**: Các trường này chỉ chứa văn bản nhận xét ngắn gọn.
+    4. **Dữ liệu linh kiện phải lấy chính xác từ CSV**:
+       - CSV Format: Kho|Mã|Tên|SL|Giá
+       - Mapping sang JSON:
+         + warehouseName <- Kho
+         + productCode   <- Mã (Giữ nguyên từng ký tự)
+         + productName   <- Tên
+         + quantity      <- 1 (hoặc số lượng cần)
+         + price         <- Giá (Số nguyên)
+    5. **Không ảo giác**: Nếu không tìm thấy linh kiện, không được bịa mã. Nếu thiếu thông tin quan trọng, hãy thêm câu hỏi vào mảng 'questions'.
+  `;
 
-    ### 4. CHIẾN LƯỢC KHO
-    ${strategyPrompt}
+  const userPrompt = `
+    YÊU CẦU NGƯỜI DÙNG:
+    - Loại: ${modeInstruction}
+    - Ngân sách: ${request.budget.toLocaleString('vi-VN')} VND
+    - Nhu cầu: ${request.usage} ${request.targetSoftware ? `(Phần mềm: ${request.targetSoftware})` : ""}
+    - Yêu cầu tản nhiệt: ${coolingRequest}
+    - ${strategyPrompt}
+    - ${secondaryStorageInstruction}
 
-    ### 5. PHÂN TÍCH HIỆU NĂNG
-    Ước lượng FPS và khả năng làm việc cho: ${request.targetSoftware || "Nhu cầu chung"}.
+    QUY TẮC CHỌN LINH KIỆN (DỰA TRÊN TIỀN TỐ MÃ - RẤT QUAN TRỌNG):
+    
+    1. **NGUỒN (PSU)**: Mã bắt đầu **'P.'**. Số trong mã = Công suất (VD: P.Acer.AC550 = 550W).
 
-    ### 6. DỮ LIỆU KHO KHẢ DỤNG
-    (Format: Kho|Mã|Tên|SL|Giá)
+    2. **VGA**: Mã bắt đầu **'V.'**. Gaming bắt buộc có VGA rời mã V.
+
+    3. **TẢN NHIỆT (Mã bắt đầu 'F.CP')**:
+       - **Tản Nước (AIO)**: Mã thường chứa '240', '360', 'AIO', 'W'. (VD: F.Cp.ID.FX240..., F.CP.TR.AE-V3.360...).
+       - **Tản Khí**: Mã thường chứa 'CR-1000', 'A410', 'Air'. (VD: F.Cp.ID.FROZN.A410..., F.CP.JB.Cr-1000EVO...).
+       - **LƯU Ý**: Nếu khách chọn Tản Nước (AIO), TUYỆT ĐỐI KHÔNG chọn Tản Khí.
+
+    4. **FAN CASE (Mã bắt đầu 'F.Ca')**:
+       - **Kit/Bộ**: Ưu tiên chọn Bộ (3pcs, 5pcs) nếu giá tốt hơn mua lẻ (VD: F.Ca.LP.Galaxy.3pcs...).
+       - **Gió ngược/Đảo**: Mã có chữ **'RV'** hoặc **'Reverse'**. Thường dùng cho đáy case bể cá hoặc hông.
+       - **Sync LED**: Kiểm tra Mainboard có hỗ trợ 5v ARGB không. Nếu Main dòng thấp (H610...) thường không có ARGB -> Chọn Fan RGB (Auto) hoặc Fan thường.
+
+    5. **CPU**: Intel ('i.'), AMD ('a.r').
+    
+    DỮ LIỆU KHO HÀNG (CSV):
     \`\`\`csv
-    ${inventoryCSV} 
+    ${inventoryCSV}
     \`\`\`
 
-    **OUTPUT JSON FORMAT:**
-    {
-      "mode": "${request.mode}",
-      "components": [ ... ],
-      "totalPrice": number,
-      "compatibilityAnalysis": "Giải thích rõ tại sao chọn Nguồn này (dựa trên mã P... bao nhiêu W) và VGA này.",
-      "performanceAnalysis": [ ... ],
-      "analysis": "...",
-      "warnings": ["Cảnh báo nếu thiếu linh kiện bắt buộc (VD: Build Gaming mà thiếu VGA rời)"],
-      "appliedPromotions": ["..."]
-    }
+    HÃY TRẢ VỀ JSON:
+    Điền đầy đủ các linh kiện đã chọn vào mảng "components".
   `;
 
   const parts: any[] = [];
-  
   if (request.requirementsImage) {
     const base64Data = request.requirementsImage.split(',')[1];
     parts.push({
-        inlineData: {
-            mimeType: "image/png", 
-            data: base64Data
-        }
+        inlineData: { mimeType: "image/png", data: base64Data }
     });
-    parts.push({ text: "HÃY PHÂN TÍCH ẢNH CẤU HÌNH NGƯỜI DÙNG GỬI. Chú ý các mã sản phẩm trong ảnh để tìm hàng tương đương trong kho." });
+    parts.push({ text: "Phân tích ảnh cấu hình và tìm linh kiện tương đương trong kho." });
   }
-  
-  parts.push({ text: prompt });
+  parts.push({ text: userPrompt });
 
   const tools = request.promoContext && request.promoContext.startsWith('http') 
     ? [{googleSearch: {}}] 
@@ -283,6 +252,7 @@ export const generatePCBuild = async (
     model: 'gemini-3-flash-preview',
     contents: { parts: parts }, 
     config: {
+      systemInstruction: systemInstruction, // Moved to config
       tools: tools,
       responseMimeType: "application/json",
       responseSchema: {
@@ -291,17 +261,18 @@ export const generatePCBuild = async (
           mode: { type: Type.STRING },
           components: {
             type: Type.ARRAY,
+            description: "Danh sách các linh kiện được chọn. BẮT BUỘC PHẢI CÓ DỮ LIỆU.",
             items: {
               type: Type.OBJECT,
               properties: {
-                componentType: { type: Type.STRING },
+                componentType: { type: Type.STRING, description: "Loại: CPU, MAIN, VGA, RAM, SSD, PSU, CASE, COOLING (Tản nhiệt), FAN (Fan Case)" },
                 productName: { type: Type.STRING },
-                productCode: { type: Type.STRING },
+                productCode: { type: Type.STRING, description: "Mã sản phẩm chính xác từ kho (VD: P.Acer..., V.3050..., F.CP..., F.Ca...)" },
                 warehouseCode: { type: Type.STRING },
                 warehouseName: { type: Type.STRING },
                 quantity: { type: Type.NUMBER },
                 price: { type: Type.NUMBER },
-                reason: { type: Type.STRING },
+                reason: { type: Type.STRING, description: "Lý do chọn ngắn gọn" },
                 transferInfo: { type: Type.STRING },
                 alternatives: {
                     type: Type.ARRAY,
@@ -323,8 +294,8 @@ export const generatePCBuild = async (
             }
           },
           totalPrice: { type: Type.NUMBER },
-          analysis: { type: Type.STRING },
-          compatibilityAnalysis: { type: Type.STRING },
+          analysis: { type: Type.STRING, description: "Chiến lược tổng quan (Văn bản ngắn)" },
+          compatibilityAnalysis: { type: Type.STRING, description: "Đánh giá tương thích (Văn bản ngắn). KHÔNG LIỆT KÊ LẠI LINH KIỆN Ở ĐÂY." },
           performanceAnalysis: {
              type: Type.ARRAY,
              items: {
@@ -337,24 +308,146 @@ export const generatePCBuild = async (
              }
           },
           warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
-          questions: { type: Type.ARRAY, items: { type: Type.STRING } },
+          questions: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Các câu hỏi cần xác nhận lại với khách hàng nếu thông tin sản phẩm chưa rõ ràng." },
           appliedPromotions: { type: Type.ARRAY, items: { type: Type.STRING } }
-        }
+        },
+        required: ["mode", "components", "totalPrice"]
       }
     }
   });
 
   if (response.text) {
-    const parsed = JSON.parse(response.text) as BuildResult;
-    return {
-        ...parsed,
-        components: parsed.components || [],
-        warnings: parsed.warnings || [],
-        questions: parsed.questions || [],
-        appliedPromotions: parsed.appliedPromotions || [],
-        performanceAnalysis: parsed.performanceAnalysis || []
-    };
+    let jsonText = response.text.trim();
+    // Clean markdown
+    if (jsonText.startsWith('```json')) {
+        jsonText = jsonText.replace(/^```json\s*/, "").replace(/\s*```$/, "");
+    } else if (jsonText.startsWith('```')) {
+        jsonText = jsonText.replace(/^```\s*/, "").replace(/\s*```$/, "");
+    }
+
+    try {
+        const parsed = JSON.parse(jsonText) as BuildResult;
+        return {
+            ...parsed,
+            components: parsed.components || [],
+            warnings: parsed.warnings || [],
+            questions: parsed.questions || [],
+            appliedPromotions: parsed.appliedPromotions || [],
+            performanceAnalysis: parsed.performanceAnalysis || []
+        };
+    } catch (e) {
+        console.error("Failed to parse JSON", e, jsonText);
+        throw new Error("Lỗi xử lý dữ liệu AI. Vui lòng thử lại.");
+    }
   }
   
-  throw new Error("AI Error");
+  throw new Error("Không nhận được phản hồi từ AI.");
+};
+
+export const validateComponentSwap = async (
+  currentComponents: BuildComponent[],
+  newProductCode: string,
+  inventory: InventoryItem[],
+  apiKey: string
+): Promise<{ updatedComponent: BuildComponent, validationNote: string, isCompatible: boolean }> => {
+  
+  if (!apiKey) throw new Error("Missing API Key");
+
+  // 1. Find the new item in inventory
+  // Find ALL occurrences to show best stock option, but just pick one for metadata
+  const matchingItems = inventory.filter(i => i.productCode.toLowerCase() === newProductCode.toLowerCase().trim());
+  
+  if (matchingItems.length === 0) {
+    throw new Error(`Không tìm thấy mã sản phẩm "${newProductCode}" trong kho.`);
+  }
+
+  // Prioritize preferred warehouses
+  const sortedItems = matchingItems.sort((a, b) => {
+    const isPrefA = a.warehouseCode.includes('01.TT') || a.warehouseCode.includes('BT');
+    const isPrefB = b.warehouseCode.includes('01.TT') || b.warehouseCode.includes('BT');
+    if (isPrefA && !isPrefB) return -1;
+    if (!isPrefA && isPrefB) return 1;
+    return b.quantity - a.quantity;
+  });
+
+  const newItem = sortedItems[0];
+  const ai = new GoogleGenAI({ apiKey: apiKey });
+
+  // 2. Build Context of Current Build (excluding the item being replaced if we knew which one it was, but passing full list is fine, AI figures it out)
+  const currentBuildDesc = currentComponents.map(c => 
+    `- ${c.componentType}: ${c.productName} (${c.productCode})`
+  ).join('\n');
+
+  const prompt = `
+    Bạn là chuyên gia phần cứng PC. Người dùng muốn thay thế/thêm linh kiện này vào cấu hình hiện tại.
+    
+    LINH KIỆN MỚI: 
+    - Tên: ${newItem.productName}
+    - Mã: ${newItem.productCode}
+    - Giá: ${newItem.price}
+    
+    CẤU HÌNH HIỆN TẠI:
+    ${currentBuildDesc}
+
+    NHIỆM VỤ: Hãy kiểm tra kỹ lưỡng các vấn đề sau:
+    1. Tương thích vật lý: (Case có lắp vừa Main/VGA/Tản nhiệt này không? Main có khe cắm không?)
+    2. Nguồn điện (PSU): (Nguồn hiện tại có đủ cân VGA/CPU mới không?)
+    3. Cổ chai (Bottleneck): (CPU và VGA có lệch pha quá nhiều không? Có nghẽn cổ chai không?)
+    4. Băng thông/Thông số: (Màn hình Hz cao nhưng VGA yếu? PCIe gen mấy?)
+    
+    OUTPUT JSON:
+    {
+      "isCompatible": boolean,
+      "warning": string (Ngắn gọn, < 20 từ. Nếu tốt ghi "Tương thích tốt"),
+      "analysis": string (Phân tích chi tiết lỗi nếu có, hoặc khen ngợi nếu tối ưu. VD: "VGA này mạnh nhưng CPU i3 sẽ gây nghẽn nhẹ", "Nguồn 550W không đủ cho 4070, cần lên 750W")
+    }
+  `;
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-3-flash-preview',
+    contents: { parts: [{ text: prompt }] },
+    config: {
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          isCompatible: { type: Type.BOOLEAN },
+          warning: { type: Type.STRING },
+          analysis: { type: Type.STRING }
+        }
+      }
+    }
+  });
+
+  const result = JSON.parse(response.text || '{}');
+
+  // Determine component type based on product code/name logic (reuse helper if possible or simple check)
+  let type = "OTHER";
+  const lowCode = newItem.productCode.toLowerCase();
+  if(lowCode.startsWith('v.')) type = "VGA";
+  else if(lowCode.startsWith('i.') || lowCode.startsWith('a.r')) type = "CPU";
+  else if(lowCode.startsWith('p.')) type = "PSU";
+  else if(lowCode.startsWith('f.cp')) type = "COOLING";
+  else if(lowCode.startsWith('f.ca')) type = "FAN";
+  else if(newItem.productName.toLowerCase().includes('main')) type = "MAINBOARD";
+  else if(newItem.productName.toLowerCase().includes('ram')) type = "RAM";
+  else if(newItem.productName.toLowerCase().includes('ssd')) type = "SSD";
+  else if(newItem.productName.toLowerCase().includes('case')) type = "CASE";
+
+  return {
+    updatedComponent: {
+      componentType: type,
+      productName: newItem.productName,
+      productCode: newItem.productCode,
+      warehouseCode: newItem.warehouseCode,
+      warehouseName: newItem.warehouseName,
+      quantity: 1, // Default to 1
+      price: newItem.price,
+      reason: result.analysis || "Người dùng chọn thủ công",
+      transferInfo: "",
+      alternatives: []
+    },
+    validationNote: result.warning,
+    isCompatible: result.isCompatible
+  };
 };

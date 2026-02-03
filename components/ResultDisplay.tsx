@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { BuildResult, InventoryItem, SearchMode, BuildComponent, ComponentAlternative } from '../types';
-import { MapPin, Package, Copy, ClipboardCheck, AlertTriangle, HelpCircle, Gift, ListChecks, Filter, Truck, ArrowRight, RefreshCw, ArrowUpCircle, Check, CheckCircle2, ShieldCheck, Gauge, TrendingUp } from 'lucide-react';
+import { MapPin, Package, Copy, ClipboardCheck, AlertTriangle, HelpCircle, Gift, ListChecks, Filter, Truck, ArrowRight, RefreshCw, ArrowUpCircle, Check, CheckCircle2, ShieldCheck, Gauge, TrendingUp, Pencil, X, Save, Search, AlertCircle } from 'lucide-react';
+import { validateComponentSwap } from '../services/geminiService';
 
 interface ResultDisplayProps {
   result: BuildResult | null;
@@ -13,6 +14,12 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
   const [warehouseFilter, setWarehouseFilter] = useState<string>('all');
   
   const [displayedComponents, setDisplayedComponents] = useState<BuildComponent[]>([]);
+
+  // Edit Mode States
+  const [editingRowIndex, setEditingRowIndex] = useState<number | null>(null);
+  const [manualCode, setManualCode] = useState<string>('');
+  const [isValidating, setIsValidating] = useState<boolean>(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   useEffect(() => {
     if (result?.components) {
@@ -34,6 +41,61 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
   const filteredComponents = displayedComponents.filter(c => 
     warehouseFilter === 'all' || c.warehouseCode === warehouseFilter
   );
+
+  const startEditing = (index: number, currentCode: string) => {
+    setEditingRowIndex(index);
+    setManualCode(currentCode);
+    setValidationError(null);
+  };
+
+  const cancelEditing = () => {
+    setEditingRowIndex(null);
+    setManualCode('');
+    setValidationError(null);
+  };
+
+  const handleManualSave = async (index: number) => {
+    if (!manualCode.trim()) return;
+    
+    // Check local storage for API key (same logic as App.tsx)
+    const apiKey = localStorage.getItem('gemini_api_key') || process.env.API_KEY || '';
+    if (!apiKey) {
+        alert("Cần API Key để kiểm tra tương thích.");
+        return;
+    }
+
+    setIsValidating(true);
+    setValidationError(null);
+
+    try {
+        const swapResult = await validateComponentSwap(
+            displayedComponents,
+            manualCode,
+            fullInventory,
+            apiKey
+        );
+
+        const newComponents = [...displayedComponents];
+        
+        // Preserve original component type if AI returns OTHER, or update it
+        const originalType = newComponents[index].componentType;
+        
+        newComponents[index] = {
+            ...swapResult.updatedComponent,
+            componentType: swapResult.updatedComponent.componentType === 'OTHER' ? originalType : swapResult.updatedComponent.componentType,
+            // Highlight validation result in reason
+            reason: `[${swapResult.isCompatible ? 'OK' : 'CẢNH BÁO'}] ${swapResult.updatedComponent.reason}` 
+        };
+
+        setDisplayedComponents(newComponents);
+        setEditingRowIndex(null); // Close edit mode
+    } catch (error: any) {
+        console.error("Swap validation error", error);
+        setValidationError(error.message || "Lỗi kiểm tra sản phẩm");
+    } finally {
+        setIsValidating(false);
+    }
+  };
 
   const handleSwap = (index: number, alternative: ComponentAlternative) => {
     const newComponents = [...displayedComponents];
@@ -200,89 +262,152 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
             <table className="w-full text-sm text-left border-collapse">
                 <thead className="bg-slate-100 text-slate-600 font-semibold uppercase text-xs">
                     <tr>
-                        <th className="px-4 py-3 w-[40%]">Sản Phẩm & Mã</th>
-                        <th className="px-2 py-3 w-[35%]">Kho Hàng & Điều Chuyển</th>
+                        <th className="px-4 py-3 w-[45%]">Sản Phẩm & Mã</th>
+                        <th className="px-2 py-3 w-[30%]">Kho Hàng & Điều Chuyển</th>
                         <th className="px-2 py-3 w-[15%] text-right">Giá / SL</th>
-                        <th className="px-2 py-3 w-[10%] text-center">Note</th>
+                        <th className="px-2 py-3 w-[10%] text-center">Tùy chỉnh</th>
                     </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                     {filteredComponents.map((comp, idx) => {
                         const otherStock = getOtherStock(comp.productCode, comp.warehouseCode);
                         const originalIndex = displayedComponents.findIndex(c => c.productCode === comp.productCode);
+                        const isEditing = editingRowIndex === originalIndex;
                         
                         return (
                         <React.Fragment key={idx}>
-                            <tr className="hover:bg-slate-50 transition-colors group relative z-10">
+                            <tr className={`transition-colors relative z-10 ${isEditing ? 'bg-blue-50' : 'hover:bg-slate-50'}`}>
                                 {/* Product Info */}
                                 <td className="px-4 py-3 align-top">
-                                    <div className="flex flex-col gap-1">
-                                        <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">{comp.componentType}</span>
-                                        <span className="font-medium text-slate-800 text-sm leading-snug">{comp.productName}</span>
-                                        <div 
-                                            className="flex items-center gap-1 text-xs font-mono text-slate-500 bg-slate-100 w-fit px-1.5 py-0.5 rounded cursor-pointer hover:bg-blue-100 hover:text-blue-700 transition-colors mt-1"
-                                            onClick={() => handleCopy(comp.productCode)}
-                                        >
-                                            {comp.productCode}
-                                            {copiedCode === comp.productCode ? <CheckCircle2 className="w-3 h-3 text-green-500" /> : <Copy className="w-3 h-3 opacity-50" />}
+                                    {isEditing ? (
+                                        <div className="space-y-2">
+                                            <div className="flex items-center gap-2">
+                                                <Search className="w-4 h-4 text-blue-500 animate-pulse" />
+                                                <span className="text-xs font-bold text-blue-700">Nhập mã sản phẩm mới (ASUS, MSI,...)</span>
+                                            </div>
+                                            <div className="flex gap-2">
+                                                <input 
+                                                    type="text" 
+                                                    value={manualCode}
+                                                    onChange={(e) => setManualCode(e.target.value)}
+                                                    className="border border-blue-300 rounded px-2 py-1.5 text-sm w-full focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                                                    placeholder="VD: V.ASUS.RTX4060..."
+                                                    autoFocus
+                                                />
+                                            </div>
+                                            {validationError && (
+                                                <div className="text-xs text-red-600 flex items-center gap-1 bg-red-50 p-1.5 rounded border border-red-200">
+                                                    <AlertCircle className="w-3 h-3" /> {validationError}
+                                                </div>
+                                            )}
                                         </div>
-                                    </div>
+                                    ) : (
+                                        <div className="flex flex-col gap-1">
+                                            <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">{comp.componentType}</span>
+                                            <span className="font-medium text-slate-800 text-sm leading-snug">{comp.productName}</span>
+                                            <div 
+                                                className="flex items-center gap-1 text-xs font-mono text-slate-500 bg-slate-100 w-fit px-1.5 py-0.5 rounded cursor-pointer hover:bg-blue-100 hover:text-blue-700 transition-colors mt-1"
+                                                onClick={() => handleCopy(comp.productCode)}
+                                            >
+                                                {comp.productCode}
+                                                {copiedCode === comp.productCode ? <CheckCircle2 className="w-3 h-3 text-green-500" /> : <Copy className="w-3 h-3 opacity-50" />}
+                                            </div>
+                                            
+                                            {/* Show Analysis Warning in Red if Reason contains warning keywords */}
+                                            {comp.reason.includes('CẢNH BÁO') || comp.reason.includes('nghẽn') ? (
+                                                <div className="mt-1 text-xs text-red-600 flex items-start gap-1">
+                                                    <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                                                    {comp.reason}
+                                                </div>
+                                            ) : null}
+                                        </div>
+                                    )}
                                 </td>
 
                                 {/* Warehouse & Transfer Logic */}
                                 <td className="px-2 py-3 align-top">
-                                    <div className="flex flex-col gap-2">
-                                        <div className={`flex items-start gap-2 p-1.5 rounded-md border ${getWarehouseColor(comp.warehouseCode)}`}>
-                                            <MapPin className="w-4 h-4 mt-0.5 shrink-0" />
-                                            <div className="leading-tight">
-                                                <span className="font-bold text-xs block">{comp.warehouseCode}</span>
-                                                <span className="text-[10px] opacity-80 italic">{comp.reason}</span>
-                                            </div>
+                                    {isEditing ? (
+                                        <div className="text-xs text-slate-500 italic pt-2">
+                                            Hệ thống sẽ tự động quét kho, kiểm tra tương thích và báo giá mới.
                                         </div>
-
-                                        {comp.transferInfo && (
-                                            <div className="flex items-center gap-2 text-xs bg-amber-50 text-amber-800 p-1.5 rounded border border-amber-200 mt-1">
-                                                <Truck className="w-3 h-3 shrink-0" />
-                                                <span className="font-bold">{comp.transferInfo}</span>
-                                            </div>
-                                        )}
-
-                                        {otherStock.length > 0 && (
-                                            <div className="text-[10px] text-slate-500 pl-1">
-                                                <span className="font-semibold text-slate-400">Có tại kho khác:</span>
-                                                <div className="flex flex-wrap gap-1 mt-0.5">
-                                                    {otherStock.map((s, i) => (
-                                                        <span key={i} className="bg-slate-100 border border-slate-200 px-1.5 rounded text-slate-600 whitespace-nowrap">
-                                                            {s.warehouseCode} (SL:{s.quantity})
-                                                        </span>
-                                                    ))}
+                                    ) : (
+                                        <div className="flex flex-col gap-2">
+                                            <div className={`flex items-start gap-2 p-1.5 rounded-md border ${getWarehouseColor(comp.warehouseCode)}`}>
+                                                <MapPin className="w-4 h-4 mt-0.5 shrink-0" />
+                                                <div className="leading-tight">
+                                                    <span className="font-bold text-xs block">{comp.warehouseCode}</span>
+                                                    {!comp.reason.includes('CẢNH BÁO') && <span className="text-[10px] opacity-80 italic">{comp.reason}</span>}
                                                 </div>
                                             </div>
-                                        )}
-                                    </div>
+
+                                            {comp.transferInfo && (
+                                                <div className="flex items-center gap-2 text-xs bg-amber-50 text-amber-800 p-1.5 rounded border border-amber-200 mt-1">
+                                                    <Truck className="w-3 h-3 shrink-0" />
+                                                    <span className="font-bold">{comp.transferInfo}</span>
+                                                </div>
+                                            )}
+
+                                            {otherStock.length > 0 && (
+                                                <div className="text-[10px] text-slate-500 pl-1">
+                                                    <span className="font-semibold text-slate-400">Có tại kho khác:</span>
+                                                    <div className="flex flex-wrap gap-1 mt-0.5">
+                                                        {otherStock.map((s, i) => (
+                                                            <span key={i} className="bg-slate-100 border border-slate-200 px-1.5 rounded text-slate-600 whitespace-nowrap">
+                                                                {s.warehouseCode} (SL:{s.quantity})
+                                                            </span>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
                                 </td>
 
                                 <td className="px-2 py-3 align-top text-right">
-                                    <div className="font-medium text-slate-800">{comp.price.toLocaleString('vi-VN')}</div>
-                                    <div className="text-xs text-slate-400 mt-1">x{comp.quantity}</div>
+                                    {isEditing ? (
+                                        <div className="text-xs text-slate-400">---</div>
+                                    ) : (
+                                        <>
+                                            <div className="font-medium text-slate-800">{comp.price.toLocaleString('vi-VN')}</div>
+                                            <div className="text-xs text-slate-400 mt-1">x{comp.quantity}</div>
+                                        </>
+                                    )}
                                 </td>
 
                                 <td className="px-2 py-3 align-top text-center">
-                                    {comp.reason.length > 30 ? (
-                                        <div className="group/tooltip relative inline-block">
-                                            <HelpCircle className="w-4 h-4 text-slate-300 hover:text-blue-500 cursor-help" />
-                                            <div className="absolute right-full top-0 mr-2 w-48 bg-slate-800 text-white text-xs p-2 rounded z-10 hidden group-hover/tooltip:block shadow-xl">
-                                                {comp.reason}
-                                            </div>
+                                    {isEditing ? (
+                                        <div className="flex flex-col gap-2">
+                                            <button 
+                                                onClick={() => handleManualSave(originalIndex)}
+                                                disabled={isValidating}
+                                                className="bg-blue-600 hover:bg-blue-700 text-white p-1.5 rounded shadow flex items-center justify-center disabled:opacity-50"
+                                                title="Lưu thay đổi"
+                                            >
+                                                {isValidating ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                                            </button>
+                                            <button 
+                                                onClick={cancelEditing}
+                                                disabled={isValidating}
+                                                className="bg-slate-200 hover:bg-slate-300 text-slate-600 p-1.5 rounded flex items-center justify-center"
+                                                title="Hủy"
+                                            >
+                                                <X className="w-4 h-4" />
+                                            </button>
                                         </div>
                                     ) : (
-                                        <span className="text-[10px] text-slate-400">-</span>
+                                        <button 
+                                            onClick={() => startEditing(originalIndex, comp.productCode)}
+                                            className="text-slate-400 hover:text-blue-600 p-1.5 rounded hover:bg-blue-50 transition-colors mx-auto block"
+                                            title="Đổi linh kiện khác"
+                                        >
+                                            <Pencil className="w-4 h-4" />
+                                        </button>
                                     )}
                                 </td>
                             </tr>
                             
-                            {/* Alternative Suggestion Row */}
-                            {comp.alternatives && comp.alternatives.length > 0 && (
+                            {/* Alternative Suggestion Row (Only show if not editing) */}
+                            {!isEditing && comp.alternatives && comp.alternatives.length > 0 && (
                                 <tr className="bg-slate-50/50">
                                     <td colSpan={4} className="px-4 py-2 border-b border-slate-100 pl-8">
                                         <div className="relative border-l-2 border-blue-400 pl-4 py-1">
