@@ -147,7 +147,7 @@ const App: React.FC = () => {
                 <RequestForm 
                     onSubmit={handleBuildRequest} 
                     isProcessing={isProcessing} 
-                    inventoryCount={inventory.length} 
+                    inventory={inventory} 
                 />
             </div>
 

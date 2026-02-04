@@ -1,146 +1,190 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { BuildRequest, BuildResult, InventoryItem, Promotion, SearchMode, OptimizationStrategy, BuildComponent } from "../types";
+import { BuildRequest, BuildResult, InventoryItem, Promotion, SearchMode, OptimizationStrategy, BuildComponent, SwapValidationResult } from "../types";
 
-// Note: ai instance is now created per request to support dynamic API keys
-
-// --- OPTIMIZATION HELPERS ---
+const MAX_ITEMS_PER_CATEGORY = 40; // Strict limit to prevent JSON overflow error
 
 /**
  * Filters inventory to reduce context size sent to AI.
- * Uses specific product code prefixes provided by user logic.
  */
 const optimizeInventoryContext = (inventory: InventoryItem[], request: BuildRequest): string => {
-  const isPreferredWarehouse = (code: string) => {
-    const c = (code || '').toUpperCase();
-    return c.includes('01.TT.2B') || c.includes('BT') || c.includes('TBA');
+  // Define preferred warehouses based on request
+  const getPreferredWarehouses = (): string[] => {
+      if (request.warehouseStrategy === 'custom' && request.warehousePriorities) {
+          return request.warehousePriorities.filter(p => p !== '');
+      }
+      return ['01.TT.2B', 'BT', 'TBA']; 
   };
 
-  // Helper to categorize items based on strict user rules
+  const priorityWarehouses = getPreferredWarehouses();
+  const fixedCodes = (request.fixedProductCodes || '').split(',').map(c => c.trim().toLowerCase()).filter(c => c);
+  const totalBudget = request.budget || 15000000;
+
+  // Helper to categorize items based on User's Specific Coding Rules
   const getItemCategory = (item: InventoryItem): string | null => {
-    const code = item.productCode.toLowerCase();
-    const name = item.productName.toLowerCase();
-
-    // 1. PSU (Nguồn): Code starts with 'p.'
-    if (code.startsWith('p.') || name.includes('nguon') || name.includes('psu')) return 'psu';
-
-    // 2. VGA: Code starts with 'v.'
-    if (code.startsWith('v.') || name.includes('vga') || name.includes('card man hinh')) return 'vga';
-
-    // 3. CPU: Intel ('i.'), AMD ('a.r')
-    if (code.startsWith('i.') || code.startsWith('a.r') || name.includes('cpu') || name.includes('vi xu ly')) return 'cpu';
-
-    // 4. Mainboard
-    if (name.includes('main') || name.includes('bo mach')) return 'main';
-
-    // 5. RAM
-    if (name.includes('ram ') || name.includes('ddr4') || name.includes('ddr5')) return 'ram';
-
-    // 6. SSD/HDD
-    if (name.includes('ssd') || name.includes('hdd') || name.includes('o cung')) return 'ssd';
-
-    // 7. Case
-    if (name.includes('case') || name.includes('vo may')) return 'case';
+    const code = (item.productCode || '').toLowerCase().trim();
+    const name = (item.productName || '').toLowerCase();
     
-    // 8. Screen
-    if (name.includes('man hinh') || name.includes('monitor') || name.includes('lcd')) return 'screen';
+    // Always include fixed items regardless of category limit logic later
+    if (fixedCodes.some(fc => code.includes(fc))) return 'fixed';
 
-    // 9. Laptop
-    if (code.startsWith('l.') || name.includes('laptop') || name.includes('macbook')) return 'laptop';
+    // --- USER DEFINED RULES (STRICT PRIORITY) ---
 
-    // 10. Cooling (Tản nhiệt): Code starts with 'f.cp'
-    if (code.startsWith('f.cp') || name.includes('tan nhiet') || name.includes('cooler')) return 'cooling';
+    // 1. LAPTOP & PRE-BUILT
+    if (code.startsWith('lt.')) return 'laptop';       // Lt. -> Laptop
+    if (code.startsWith('mb.')) return 'prebuilt_pc';  // MB. -> Máy bộ (PC lắp sẵn)
 
-    // 11. Fan Case: Code starts with 'f.ca'
-    if (code.startsWith('f.ca') || name.includes('fan case') || name.includes('quat case')) return 'fan';
+    // 2. CORE COMPONENTS
+    if (code.startsWith('m.')) return 'main';          // M. -> Mainboard
+    
+    // CPU: Intel (i3, i5, i7, i9, iu) & AMD (A.R)
+    if (code.startsWith('i3.') || code.startsWith('i5.') || code.startsWith('i7.') || code.startsWith('i9.') || code.startsWith('iu') || code.startsWith('a.r')) return 'cpu';
+    
+    // VGA
+    if (code.startsWith('v.')) return 'vga';           // V. -> VGA
 
+    // RAM (R3=DDR3, R4=DDR4, R5=DDR5)
+    if (code.startsWith('r3.') || code.startsWith('r4.') || code.startsWith('r5.')) return 'ram';
+
+    // STORAGE
+    if (code.startsWith('ss.')) return 'ssd';          // SS. -> SSD
+    if (code.startsWith('h.')) return 'hdd';           // H. -> HDD
+
+    // POWER & CASE
+    if (code.startsWith('p.')) return 'psu';           // P. -> Nguồn
+    if (code.startsWith('ca.')) return 'case';         // Ca. -> Case
+
+    // MONITOR (Screen)
+    // Note: Must be checked AFTER 'lt.' because 'lt.' starts with 'l.'
+    if (code.startsWith('l.')) return 'screen';        // L. -> Màn hình
+
+    // COOLING
+    if (code.startsWith('f.cp')) return 'cooling_cpu'; // F.cp -> Tản CPU
+    if (code.startsWith('f.ca')) return 'cooling_case';// F.ca -> Fan Case
+    if (code.startsWith('ktn.')) return 'thermal_paste'; // ktn. -> Keo tản nhiệt
+
+    // PERIPHERALS & ACCESSORIES
+    if (code.startsWith('hp.')) return 'headphone';    // HP. -> Tai nghe
+    if (code.startsWith('lo.')) return 'speaker';      // Lo. -> Loa
+    if (code.startsWith('mi.')) return 'printer';      // MI. -> Máy in
+    if (code.startsWith('mo.')) return 'mouse';        // Mo. -> Chuột
+    if (code.startsWith('mp')) return 'mousepad';      // Mp -> Lót chuột
+    if (code.startsWith('kb')) return 'keyboard';      // KB -> Bàn phím
+
+    // CONNECTIVITY
+    if (code.startsWith('rt')) return 'router';        // RT -> Router
+    if (code.startsWith('sw')) return 'switch';        // SW -> Switch
+    if (code.startsWith('cap.')) return 'cable';       // cap. -> Cable
+    if (code.startsWith('u.')) return 'usb';           // u. -> USB
+    if (code.startsWith('tn.')) return 'memory_card';  // TN. -> Thẻ nhớ
+
+    // --- FALLBACK FOR OLD CODES OR MISSING PREFIXES ---
+    if (code.startsWith('rtx') || code.startsWith('gtx')) return 'vga';
+    if (name.includes('laptop')) return 'laptop';
+    if (name.includes('cpu') || name.includes('vi xu ly')) return 'cpu';
+    if (name.includes('mainboard') || name.includes('bo mach')) return 'main';
+    
     return 'other';
   };
 
-  // Keywords for fallback filtering within categories
-  const keywords: Record<string, string[]> = {
-    cpu: ['cpu', 'core', 'ryzen', 'i3', 'i5', 'i7', 'i9', '5600', '12400', '13400', '14400'],
-    main: ['main', 'b760', 'b660', 'z790', 'h610', 'a520', 'b550', 'b650', 'x670'],
-    vga: ['vga', 'rtx', 'gtx', 'rx', 'card'],
-    ram: ['ram', 'ddr4', 'ddr5', '8gb', '16gb', '32gb'],
-    ssd: ['ssd', 'hdd', 'nvme', 'sata'],
-    psu: ['nguon', 'psu', 'w'],
-    case: ['case', 'vo may'],
-    cooling: ['aio', '240', '360', 'cr-1000', 't400', 'id', 'thermalright'],
-    fan: ['fan', 'prism', 'galaxy', 'kit', 'pack', 'rv', 'reverse'],
-    laptop: ['laptop', 'notebook', 'macbook'],
-    screen: ['man hinh', 'monitor', 'lcd'],
-    other: []
-  };
-
-  // Adjust detailed filtering based on user preferences
-  if (request.platformPreference === 'intel') {
-      keywords.cpu = ['i3', 'i5', 'i7', 'i9', 'intel', '12', '13', '14']; // 12th, 13th, 14th gen
-  } else if (request.platformPreference === 'amd') {
-      keywords.cpu = ['ryzen', 'amd', 'a.r', '5000', '7000', '8000'];
-  }
-
   let relevantItems: InventoryItem[] = [];
 
-  // Helper to score relevance
-  const scoreItem = (item: InventoryItem): number => {
-    let score = 0;
-    // Priority 1: Stock in preferred warehouse
-    if (isPreferredWarehouse(item.warehouseCode) && item.quantity > 0) score += 100;
-    // Priority 2: In stock elsewhere
-    else if (item.quantity > 0) score += 50;
-    
-    // De-prioritize very expensive items relative to budget (heuristic)
-    if (item.price > request.budget * 0.8 && request.mode === SearchMode.PC_BUILD) score -= 50;
+  // BUDGET ALLOCATION LOGIC (TARGET PRICES)
+  const targetGpuPrice = request.mode === SearchMode.PC_BUILD ? totalBudget * 0.4 : 0;
+  const targetCpuPrice = request.mode === SearchMode.PC_BUILD ? totalBudget * 0.2 : 0;
 
+  // Scoring Logic
+  const scoreItem = (item: InventoryItem, category: string): number => {
+    let score = 0;
+    const warehouseCode = (item.warehouseCode || '').toUpperCase();
+    
+    // 1. Warehouse Priority
+    if (request.warehouseStrategy === 'custom') {
+        const pIndex = priorityWarehouses.findIndex(p => warehouseCode === p.toUpperCase());
+        if (pIndex !== -1) score += 200 - (pIndex * 50); 
+        else score += 10;
+    } else {
+        if (priorityWarehouses.some(p => warehouseCode.includes(p))) score += 100;
+        else score += 50;
+    }
+
+    // 2. Price Matching Logic
+    if (request.mode === SearchMode.PC_BUILD) {
+        if (category === 'vga' && targetGpuPrice > 0) {
+            const priceDiff = Math.abs(item.price - targetGpuPrice);
+            if (priceDiff < targetGpuPrice * 0.6) score += 1000;
+            if (totalBudget > 25000000 && item.price < 5000000) score -= 2000;
+        }
+        if (category === 'cpu' && targetCpuPrice > 0) {
+            const priceDiff = Math.abs(item.price - targetCpuPrice);
+            if (priceDiff < targetCpuPrice * 0.6) score += 500;
+        }
+    }
+
+    // 3. Platform/RAM Filtering
+    const nameLower = (item.productName || '').toLowerCase();
+    const codeLower = (item.productCode || '').toLowerCase();
+
+    if (request.platformPreference === 'intel' && (nameLower.includes('amd') || codeLower.startsWith('a.r'))) score -= 1000;
+    if (request.platformPreference === 'amd' && (nameLower.includes('intel') || codeLower.startsWith('i'))) score -= 1000;
+    
+    // Check RAM DDR4/DDR5 based on user prefix
+    if (request.ramPreference === 'ddr4') {
+        if (codeLower.startsWith('r5.')) score -= 2000; // Hard penalize DDR5
+        if (codeLower.startsWith('r4.')) score += 500;
+    }
+    if (request.ramPreference === 'ddr5') {
+        if (codeLower.startsWith('r4.') || codeLower.startsWith('r3.')) score -= 2000;
+        if (codeLower.startsWith('r5.')) score += 500;
+    }
+
+    // 4. Quantity Bonus
+    if (item.quantity > 0) score += 50;
+    
     return score;
   };
 
   if (request.mode === SearchMode.LAPTOP) {
     relevantItems = inventory.filter(i => getItemCategory(i) === 'laptop');
     if (request.laptopBrand) {
-        relevantItems = relevantItems.filter(i => i.productName.toLowerCase().includes(request.laptopBrand!.toLowerCase()));
+        relevantItems = relevantItems.filter(i => (i.productName || '').toLowerCase().includes(request.laptopBrand!.toLowerCase()));
     }
   } else if (request.mode === SearchMode.COMPONENT) {
      const searchStr = (request.componentType || '').toLowerCase();
-     relevantItems = inventory.filter(i => 
-         i.productName.toLowerCase().includes(searchStr) || 
-         i.productCode.toLowerCase().includes(searchStr)
-     );
+     relevantItems = inventory.filter(i => (i.productName || '').toLowerCase().includes(searchStr));
   } else {
-    // PC_BUILD or SMART_MATCH
-    const categories = ['cpu', 'main', 'vga', 'ram', 'ssd', 'psu', 'case', 'cooling', 'fan', 'screen'];
+    // Categorize
     const categorizedItems: Record<string, InventoryItem[]> = {};
-    categories.forEach(cat => categorizedItems[cat] = []);
-    
-    // Categorize all items
     inventory.forEach(item => {
         const cat = getItemCategory(item);
-        if (cat && categorizedItems[cat]) {
+        if (cat) {
+            if (!categorizedItems[cat]) categorizedItems[cat] = [];
             categorizedItems[cat].push(item);
         }
     });
 
+    // Ensure fixed items are always included
+    if (categorizedItems['fixed']) {
+        relevantItems.push(...categorizedItems['fixed']);
+    }
+
     // Pick top items per category
     Object.keys(categorizedItems).forEach(cat => {
-      // Limit context to prevent token overflow but ensure variety
-      // Increased limits for cooling and fans to ensure variety (AIO vs Air, RGB vs Non-RGB)
-      const limit = (cat === 'vga' || cat === 'main' || cat === 'cpu') ? 100 : 60; 
+      if (cat === 'fixed') return;
       
       const sorted = categorizedItems[cat]
-        .map(i => ({ item: i, score: scoreItem(i) }))
+        .map(i => ({ item: i, score: scoreItem(i, cat) }))
         .sort((a, b) => b.score - a.score)
-        .slice(0, limit); 
+        .slice(0, MAX_ITEMS_PER_CATEGORY); // Strict Limit
       
       relevantItems.push(...sorted.map(x => x.item));
     });
   }
 
-  // Final Format for AI
-  return relevantItems.map(i => 
+  // Remove duplicates and format
+  return Array.from(new Set(relevantItems)).map(i => 
     `${i.warehouseName}|${i.productCode}|${i.productName}|${i.quantity}|${i.price}`
   ).join('\n');
 };
-
 
 export const generatePCBuild = async (
   request: BuildRequest,
@@ -149,111 +193,84 @@ export const generatePCBuild = async (
   apiKey: string 
 ): Promise<BuildResult> => {
   
-  if (!apiKey) {
-      throw new Error("API Key is missing. Please configure it in settings.");
-  }
+  if (!apiKey) throw new Error("API Key is missing.");
 
   const ai = new GoogleGenAI({ apiKey: apiKey });
   const inventoryCSV = optimizeInventoryContext(inventory, request);
+  const fixedCodes = request.fixedProductCodes ? `CÁC MÃ BẮT BUỘC PHẢI DÙNG (CỐ ĐỊNH): ${request.fixedProductCodes}` : "";
+  const ramPref = request.ramPreference !== 'auto' ? `YÊU CẦU RAM: ${request.ramPreference.toUpperCase()}` : "";
+  const customRules = request.customProductRules ? `ĐỊNH NGHĨA MÃ SẢN PHẨM CỦA NGƯỜI DÙNG: ${request.customProductRules}` : "";
 
   // Strategy Text
-  const strategyPrompt = request.optimizationStrategy === OptimizationStrategy.SPEED 
-    ? `ƯU TIÊN TỐC ĐỘ: Ưu tiên lấy hàng ở kho '01.TT.2B', 'BT', 'Tba'.`
-    : `ƯU TIÊN GIÁ: Tìm kho có giá rẻ nhất.`;
-
-  let modeInstruction = "";
-  if (request.mode === SearchMode.LAPTOP) {
-    modeInstruction = `CHẾ ĐỘ TÌM LAPTOP: Tìm laptop phù hợp nhu cầu "${request.usage}" và thương hiệu "${request.laptopBrand || 'Bất kỳ'}".`;
-  } else if (request.mode === SearchMode.COMPONENT) {
-    modeInstruction = `CHẾ ĐỘ MUA LẺ: Tìm linh kiện "${request.componentType}".`;
-  } else if (request.mode === SearchMode.SMART_MATCH) {
-    modeInstruction = `CHẾ ĐỘ SMART MATCH: Phân tích input người dùng và tìm linh kiện tương ứng.`;
+  let strategyPrompt = "";
+  if (request.warehouseStrategy === 'custom') {
+      const p = request.warehousePriorities.filter(x => x);
+      strategyPrompt = `Ưu tiên kho theo thứ tự: ${p.join(' > ')}. Nếu hết hàng ở kho 1, tìm kho kế tiếp và báo "Điều chuyển".`;
   } else {
-    modeInstruction = `CHẾ ĐỘ BUILD PC: Chọn đủ các linh kiện cần thiết: CPU, MAIN, RAM, SSD, VGA, PSU, CASE, TẢN NHIỆT (Nếu cần), FAN CASE (Nếu cần).`;
+      strategyPrompt = `Ưu tiên kho có giá tốt nhất và sẵn hàng.`;
   }
 
-  const secondaryStorageInstruction = request.needsSecondaryStorage 
-    ? `YÊU CẦU: Khách cần ổ cứng thứ 2 (HDD/SSD). Hãy chọn thêm.`
-    : "";
-
-  const coolingRequest = request.coolingPreference === 'aio' ? "BẮT BUỘC CHỌN TẢN NƯỚC (AIO)" : (request.coolingPreference === 'air' ? "ƯU TIÊN TẢN KHÍ" : "Tự động chọn tản nhiệt phù hợp CPU");
-
-  // SYSTEM INSTRUCTION: Define the Persona and Strict Output Rules
   const systemInstruction = `
-    Bạn là một API Engine chuyên nghiệp, KHÔNG PHẢI chatbot.
-    Nhiệm vụ của bạn là nhận dữ liệu kho hàng (CSV) và trả về đối tượng JSON cấu hình máy tính.
+    Bạn là API build PC (Chuyên gia phần cứng).
+    NHIỆM VỤ: Trả về JSON cấu hình máy tính từ kho hàng, tối ưu hóa hiệu năng trên giá thành.
 
-    QUY TẮC CỐT LÕI (VI PHẠM LÀ THẤT BẠI):
-    1. **Output phải là JSON thuần túy**, tuân thủ nghiêm ngặt Schema.
-    2. **Mảng 'components' LÀ QUAN TRỌNG NHẤT**: Bạn PHẢI điền danh sách linh kiện vào mảng này.
-    3. **KHÔNG liệt kê linh kiện trong trường 'analysis' hay 'compatibilityAnalysis'**: Các trường này chỉ chứa văn bản nhận xét ngắn gọn.
-    4. **Dữ liệu linh kiện phải lấy chính xác từ CSV**:
-       - CSV Format: Kho|Mã|Tên|SL|Giá
-       - Mapping sang JSON:
-         + warehouseName <- Kho
-         + productCode   <- Mã (Giữ nguyên từng ký tự)
-         + productName   <- Tên
-         + quantity      <- 1 (hoặc số lượng cần)
-         + price         <- Giá (Số nguyên)
-    5. **Không ảo giác**: Nếu không tìm thấy linh kiện, không được bịa mã. Nếu thiếu thông tin quan trọng, hãy thêm câu hỏi vào mảng 'questions'.
+    QUY TẮC PHÂN BỔ NGÂN SÁCH:
+    1. Tổng ngân sách là: ${request.budget.toLocaleString()} VND.
+    2. Với PC Gaming/Đồ họa (>20 triệu): VGA chiếm 35-45%, CPU chiếm 15-20%.
+
+    ĐỊNH NGHĨA MÃ SẢN PHẨM (BẮT BUỘC TUÂN THỦ):
+    - Lt. = Laptop (Máy tính xách tay)
+    - L. = Monitor (Màn hình)
+    - M. = Mainboard (Bo mạch chủ)
+    - V. = VGA (Card màn hình)
+    - I3./I5./I7./I9./iu = CPU Intel
+    - A.R = CPU AMD
+    - R3. = RAM DDR3 | R4. = RAM DDR4 | R5. = RAM DDR5
+    - SS. = SSD | H. = HDD
+    - P. = Nguồn (PSU) | Ca. = Vỏ case
+    - F.cp = Tản nhiệt CPU | F.ca = Fan Case
+    - Mo. = Chuột | KB = Phím | HP. = Tai nghe | Lo. = Loa
+    - MB. = Máy bộ (Pre-built PC)
+
+    HƯỚNG DẪN GHÉP LINH KIỆN:
+    1. CPU Intel (I...) cần Mainboard hỗ trợ (M...). Chú ý Socket.
+    2. CPU AMD (A.R) cần Mainboard AMD.
+    3. Mã R4. chỉ lắp được Main DDR4. Mã R5. chỉ lắp được Main DDR5.
+    4. Nếu khách cần Laptop, CHỈ tìm mã bắt đầu bằng "Lt.".
+    5. ${customRules}
+
+    YÊU CẦU OUTPUT:
+    1. Output JSON thuần túy.
+    2. Dữ liệu (Mã, Tên, Giá) chính xác 100% từ CSV.
+    3. ${fixedCodes ? 'ƯU TIÊN TUYỆT ĐỐI CÁC MÃ CỐ ĐỊNH NGƯỜI DÙNG ĐÃ NHẬP.' : ''}
+    4. ${ramPref}
   `;
 
   const userPrompt = `
-    YÊU CẦU NGƯỜI DÙNG:
-    - Loại: ${modeInstruction}
-    - Ngân sách: ${request.budget.toLocaleString('vi-VN')} VND
-    - Nhu cầu: ${request.usage} ${request.targetSoftware ? `(Phần mềm: ${request.targetSoftware})` : ""}
-    - Yêu cầu tản nhiệt: ${coolingRequest}
+    YÊU CẦU:
+    - Loại: ${request.mode}
+    - Ngân sách: ${request.budget} VND
+    - Nhu cầu: ${request.usage}
+    - ${fixedCodes}
     - ${strategyPrompt}
-    - ${secondaryStorageInstruction}
-
-    QUY TẮC CHỌN LINH KIỆN (DỰA TRÊN TIỀN TỐ MÃ - RẤT QUAN TRỌNG):
     
-    1. **NGUỒN (PSU)**: Mã bắt đầu **'P.'**. Số trong mã = Công suất (VD: P.Acer.AC550 = 550W).
-
-    2. **VGA**: Mã bắt đầu **'V.'**. Gaming bắt buộc có VGA rời mã V.
-
-    3. **TẢN NHIỆT (Mã bắt đầu 'F.CP')**:
-       - **Tản Nước (AIO)**: Mã thường chứa '240', '360', 'AIO', 'W'. (VD: F.Cp.ID.FX240..., F.CP.TR.AE-V3.360...).
-       - **Tản Khí**: Mã thường chứa 'CR-1000', 'A410', 'Air'. (VD: F.Cp.ID.FROZN.A410..., F.CP.JB.Cr-1000EVO...).
-       - **LƯU Ý**: Nếu khách chọn Tản Nước (AIO), TUYỆT ĐỐI KHÔNG chọn Tản Khí.
-
-    4. **FAN CASE (Mã bắt đầu 'F.Ca')**:
-       - **Kit/Bộ**: Ưu tiên chọn Bộ (3pcs, 5pcs) nếu giá tốt hơn mua lẻ (VD: F.Ca.LP.Galaxy.3pcs...).
-       - **Gió ngược/Đảo**: Mã có chữ **'RV'** hoặc **'Reverse'**. Thường dùng cho đáy case bể cá hoặc hông.
-       - **Sync LED**: Kiểm tra Mainboard có hỗ trợ 5v ARGB không. Nếu Main dòng thấp (H610...) thường không có ARGB -> Chọn Fan RGB (Auto) hoặc Fan thường.
-
-    5. **CPU**: Intel ('i.'), AMD ('a.r').
-    
-    DỮ LIỆU KHO HÀNG (CSV):
+    KHO HÀNG (CSV):
     \`\`\`csv
     ${inventoryCSV}
     \`\`\`
-
-    HÃY TRẢ VỀ JSON:
-    Điền đầy đủ các linh kiện đã chọn vào mảng "components".
   `;
 
-  const parts: any[] = [];
+  const parts: any[] = [{ text: userPrompt }];
   if (request.requirementsImage) {
     const base64Data = request.requirementsImage.split(',')[1];
-    parts.push({
-        inlineData: { mimeType: "image/png", data: base64Data }
-    });
-    parts.push({ text: "Phân tích ảnh cấu hình và tìm linh kiện tương đương trong kho." });
+    parts.unshift({ inlineData: { mimeType: "image/png", data: base64Data } });
   }
-  parts.push({ text: userPrompt });
-
-  const tools = request.promoContext && request.promoContext.startsWith('http') 
-    ? [{googleSearch: {}}] 
-    : [];
 
   const response = await ai.models.generateContent({
     model: 'gemini-3-flash-preview',
     contents: { parts: parts }, 
     config: {
-      systemInstruction: systemInstruction, // Moved to config
-      tools: tools,
+      systemInstruction: systemInstruction,
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
@@ -261,19 +278,18 @@ export const generatePCBuild = async (
           mode: { type: Type.STRING },
           components: {
             type: Type.ARRAY,
-            description: "Danh sách các linh kiện được chọn. BẮT BUỘC PHẢI CÓ DỮ LIỆU.",
             items: {
               type: Type.OBJECT,
               properties: {
-                componentType: { type: Type.STRING, description: "Loại: CPU, MAIN, VGA, RAM, SSD, PSU, CASE, COOLING (Tản nhiệt), FAN (Fan Case)" },
+                componentType: { type: Type.STRING },
                 productName: { type: Type.STRING },
-                productCode: { type: Type.STRING, description: "Mã sản phẩm chính xác từ kho (VD: P.Acer..., V.3050..., F.CP..., F.Ca...)" },
+                productCode: { type: Type.STRING },
                 warehouseCode: { type: Type.STRING },
-                warehouseName: { type: Type.STRING },
                 quantity: { type: Type.NUMBER },
                 price: { type: Type.NUMBER },
-                reason: { type: Type.STRING, description: "Lý do chọn ngắn gọn" },
+                reason: { type: Type.STRING },
                 transferInfo: { type: Type.STRING },
+                isFixed: { type: Type.BOOLEAN },
                 alternatives: {
                     type: Type.ARRAY,
                     items: {
@@ -290,12 +306,12 @@ export const generatePCBuild = async (
                     }
                 }
               },
-              required: ["componentType", "productName", "productCode", "warehouseCode", "quantity", "price", "reason"]
+              required: ["componentType", "productName", "productCode", "warehouseCode", "quantity", "price"]
             }
           },
           totalPrice: { type: Type.NUMBER },
-          analysis: { type: Type.STRING, description: "Chiến lược tổng quan (Văn bản ngắn)" },
-          compatibilityAnalysis: { type: Type.STRING, description: "Đánh giá tương thích (Văn bản ngắn). KHÔNG LIỆT KÊ LẠI LINH KIỆN Ở ĐÂY." },
+          analysis: { type: Type.STRING },
+          compatibilityAnalysis: { type: Type.STRING },
           performanceAnalysis: {
              type: Type.ARRAY,
              items: {
@@ -308,40 +324,43 @@ export const generatePCBuild = async (
              }
           },
           warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
-          questions: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Các câu hỏi cần xác nhận lại với khách hàng nếu thông tin sản phẩm chưa rõ ràng." },
+          questions: { type: Type.ARRAY, items: { type: Type.STRING } },
           appliedPromotions: { type: Type.ARRAY, items: { type: Type.STRING } }
         },
-        required: ["mode", "components", "totalPrice"]
+        required: ["components", "totalPrice"]
       }
     }
   });
 
   if (response.text) {
     let jsonText = response.text.trim();
-    // Clean markdown
-    if (jsonText.startsWith('```json')) {
-        jsonText = jsonText.replace(/^```json\s*/, "").replace(/\s*```$/, "");
-    } else if (jsonText.startsWith('```')) {
-        jsonText = jsonText.replace(/^```\s*/, "").replace(/\s*```$/, "");
-    }
+    if (jsonText.startsWith('```json')) jsonText = jsonText.replace(/^```json\s*/, "").replace(/\s*```$/, "");
+    else if (jsonText.startsWith('```')) jsonText = jsonText.replace(/^```\s*/, "").replace(/\s*```$/, "");
 
     try {
         const parsed = JSON.parse(jsonText) as BuildResult;
         return {
             ...parsed,
-            components: parsed.components || [],
+            components: (parsed.components || []).map(c => ({
+                ...c,
+                reason: c.reason || '', 
+                warehouseCode: c.warehouseCode || '',
+                productCode: c.productCode || '',
+                productName: c.productName || '',
+                alternatives: c.alternatives || []
+            })),
             warnings: parsed.warnings || [],
             questions: parsed.questions || [],
             appliedPromotions: parsed.appliedPromotions || [],
             performanceAnalysis: parsed.performanceAnalysis || []
         };
     } catch (e) {
-        console.error("Failed to parse JSON", e, jsonText);
-        throw new Error("Lỗi xử lý dữ liệu AI. Vui lòng thử lại.");
+        console.error("JSON Parse Error", e, jsonText.substring(0, 100) + "...");
+        throw new Error("Lỗi xử lý dữ liệu từ AI. Vui lòng thử lại.");
     }
   }
   
-  throw new Error("Không nhận được phản hồi từ AI.");
+  throw new Error("No response from AI");
 };
 
 export const validateComponentSwap = async (
@@ -349,58 +368,40 @@ export const validateComponentSwap = async (
   newProductCode: string,
   inventory: InventoryItem[],
   apiKey: string
-): Promise<{ updatedComponent: BuildComponent, validationNote: string, isCompatible: boolean }> => {
+): Promise<SwapValidationResult> => {
   
   if (!apiKey) throw new Error("Missing API Key");
 
-  // 1. Find the new item in inventory
-  // Find ALL occurrences to show best stock option, but just pick one for metadata
-  const matchingItems = inventory.filter(i => i.productCode.toLowerCase() === newProductCode.toLowerCase().trim());
+  // Find item
+  const matchingItems = inventory.filter(i => (i.productCode || '').toLowerCase().includes((newProductCode || '').toLowerCase().trim()));
   
   if (matchingItems.length === 0) {
-    throw new Error(`Không tìm thấy mã sản phẩm "${newProductCode}" trong kho.`);
+    throw new Error(`Không tìm thấy mã "${newProductCode}".`);
   }
 
-  // Prioritize preferred warehouses
-  const sortedItems = matchingItems.sort((a, b) => {
-    const isPrefA = a.warehouseCode.includes('01.TT') || a.warehouseCode.includes('BT');
-    const isPrefB = b.warehouseCode.includes('01.TT') || b.warehouseCode.includes('BT');
-    if (isPrefA && !isPrefB) return -1;
-    if (!isPrefA && isPrefB) return 1;
-    return b.quantity - a.quantity;
-  });
-
-  const newItem = sortedItems[0];
+  // Pick best stock
+  const newItem = matchingItems.sort((a, b) => b.quantity - a.quantity)[0];
   const ai = new GoogleGenAI({ apiKey: apiKey });
 
-  // 2. Build Context of Current Build (excluding the item being replaced if we knew which one it was, but passing full list is fine, AI figures it out)
+  // Limited context for swap validation to avoid overflow
   const currentBuildDesc = currentComponents.map(c => 
     `- ${c.componentType}: ${c.productName} (${c.productCode})`
   ).join('\n');
 
   const prompt = `
-    Bạn là chuyên gia phần cứng PC. Người dùng muốn thay thế/thêm linh kiện này vào cấu hình hiện tại.
-    
-    LINH KIỆN MỚI: 
-    - Tên: ${newItem.productName}
-    - Mã: ${newItem.productCode}
-    - Giá: ${newItem.price}
-    
-    CẤU HÌNH HIỆN TẠI:
+    Kiểm tra thay thế linh kiện:
+    MỚI: ${newItem.productName} (${newItem.productCode}) - Giá: ${newItem.price}
+    CŨ (Đang build):
     ${currentBuildDesc}
 
-    NHIỆM VỤ: Hãy kiểm tra kỹ lưỡng các vấn đề sau:
-    1. Tương thích vật lý: (Case có lắp vừa Main/VGA/Tản nhiệt này không? Main có khe cắm không?)
-    2. Nguồn điện (PSU): (Nguồn hiện tại có đủ cân VGA/CPU mới không?)
-    3. Cổ chai (Bottleneck): (CPU và VGA có lệch pha quá nhiều không? Có nghẽn cổ chai không?)
-    4. Băng thông/Thông số: (Màn hình Hz cao nhưng VGA yếu? PCIe gen mấy?)
-    
-    OUTPUT JSON:
-    {
-      "isCompatible": boolean,
-      "warning": string (Ngắn gọn, < 20 từ. Nếu tốt ghi "Tương thích tốt"),
-      "analysis": string (Phân tích chi tiết lỗi nếu có, hoặc khen ngợi nếu tối ưu. VD: "VGA này mạnh nhưng CPU i3 sẽ gây nghẽn nhẹ", "Nguồn 550W không đủ cho 4070, cần lên 750W")
-    }
+    HƯỚNG DẪN MÃ SẢN PHẨM:
+    - R4. là Ram DDR4 (chỉ chạy Main DDR4). R5. là Ram DDR5.
+    - M. là Mainboard. I... là CPU Intel. A.R là CPU AMD.
+    - P. là Nguồn. Ca. là Case. V. là VGA.
+
+    NHIỆM VỤ:
+    1. Kiểm tra tương thích (Socket, PSU, Kích thước case, Ram DDR4/5).
+    2. Nếu KHÔNG tương thích, hãy gợi ý mã sản phẩm khác (nếu biết) trong trường 'suggestion'.
   `;
 
   const response = await ai.models.generateContent({
@@ -413,7 +414,7 @@ export const validateComponentSwap = async (
         properties: {
           isCompatible: { type: Type.BOOLEAN },
           warning: { type: Type.STRING },
-          analysis: { type: Type.STRING }
+          suggestion: { type: Type.STRING }
         }
       }
     }
@@ -421,18 +422,23 @@ export const validateComponentSwap = async (
 
   const result = JSON.parse(response.text || '{}');
 
-  // Determine component type based on product code/name logic (reuse helper if possible or simple check)
+  // Strict Type Deduction based on User Rules
   let type = "OTHER";
-  const lowCode = newItem.productCode.toLowerCase();
-  if(lowCode.startsWith('v.')) type = "VGA";
-  else if(lowCode.startsWith('i.') || lowCode.startsWith('a.r')) type = "CPU";
-  else if(lowCode.startsWith('p.')) type = "PSU";
-  else if(lowCode.startsWith('f.cp')) type = "COOLING";
-  else if(lowCode.startsWith('f.ca')) type = "FAN";
-  else if(newItem.productName.toLowerCase().includes('main')) type = "MAINBOARD";
-  else if(newItem.productName.toLowerCase().includes('ram')) type = "RAM";
-  else if(newItem.productName.toLowerCase().includes('ssd')) type = "SSD";
-  else if(newItem.productName.toLowerCase().includes('case')) type = "CASE";
+  const c = (newItem.productCode || '').toLowerCase();
+  
+  if(c.startsWith('lt.')) type = "LAPTOP";
+  else if(c.startsWith('mb.')) type = "PREBUILT_PC";
+  else if(c.startsWith('m.')) type = "MAINBOARD";
+  else if(c.startsWith('v.')) type = "VGA";
+  else if(c.startsWith('i') || c.startsWith('a.r')) type = "CPU";
+  else if(c.startsWith('r3.') || c.startsWith('r4.') || c.startsWith('r5.')) type = "RAM";
+  else if(c.startsWith('ss.') || c.startsWith('h.')) type = "STORAGE";
+  else if(c.startsWith('p.')) type = "PSU";
+  else if(c.startsWith('ca.')) type = "CASE";
+  else if(c.startsWith('l.')) type = "MONITOR";
+  else if(c.startsWith('f.')) type = "COOLING";
+  else if(c.startsWith('mi.')) type = "PRINTER";
+  else if(c.startsWith('mo.') || c.startsWith('kb') || c.startsWith('hp.') || c.startsWith('mp')) type = "PERIPHERAL";
 
   return {
     updatedComponent: {
@@ -441,13 +447,14 @@ export const validateComponentSwap = async (
       productCode: newItem.productCode,
       warehouseCode: newItem.warehouseCode,
       warehouseName: newItem.warehouseName,
-      quantity: 1, // Default to 1
+      quantity: 1,
       price: newItem.price,
-      reason: result.analysis || "Người dùng chọn thủ công",
+      reason: "Thay thế thủ công",
       transferInfo: "",
       alternatives: []
     },
     validationNote: result.warning,
-    isCompatible: result.isCompatible
+    isCompatible: result.isCompatible,
+    suggestion: result.suggestion
   };
 };

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { BuildResult, InventoryItem, SearchMode, BuildComponent, ComponentAlternative } from '../types';
-import { MapPin, Package, Copy, ClipboardCheck, AlertTriangle, HelpCircle, Gift, ListChecks, Filter, Truck, ArrowRight, RefreshCw, ArrowUpCircle, Check, CheckCircle2, ShieldCheck, Gauge, TrendingUp, Pencil, X, Save, Search, AlertCircle } from 'lucide-react';
+import { MapPin, Package, Copy, ClipboardCheck, AlertTriangle, Gift, ListChecks, Filter, Truck, RefreshCw, Check, CheckCircle2, ShieldCheck, Gauge, TrendingUp, Pencil, X, Save, Search, AlertCircle, Lock } from 'lucide-react';
 import { validateComponentSwap } from '../services/geminiService';
 
 interface ResultDisplayProps {
@@ -20,6 +20,7 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
   const [manualCode, setManualCode] = useState<string>('');
   const [isValidating, setIsValidating] = useState<boolean>(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [swapSuggestion, setSwapSuggestion] = useState<string | null>(null);
 
   useEffect(() => {
     if (result?.components) {
@@ -46,18 +47,19 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
     setEditingRowIndex(index);
     setManualCode(currentCode);
     setValidationError(null);
+    setSwapSuggestion(null);
   };
 
   const cancelEditing = () => {
     setEditingRowIndex(null);
     setManualCode('');
     setValidationError(null);
+    setSwapSuggestion(null);
   };
 
   const handleManualSave = async (index: number) => {
     if (!manualCode.trim()) return;
     
-    // Check local storage for API key (same logic as App.tsx)
     const apiKey = localStorage.getItem('gemini_api_key') || process.env.API_KEY || '';
     if (!apiKey) {
         alert("Cần API Key để kiểm tra tương thích.");
@@ -66,6 +68,7 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
 
     setIsValidating(true);
     setValidationError(null);
+    setSwapSuggestion(null);
 
     try {
         const swapResult = await validateComponentSwap(
@@ -76,19 +79,31 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
         );
 
         const newComponents = [...displayedComponents];
-        
-        // Preserve original component type if AI returns OTHER, or update it
         const originalType = newComponents[index].componentType;
         
+        // Construct reason with warning
+        let reasonText = swapResult.updatedComponent.reason;
+        if (!swapResult.isCompatible) {
+            reasonText = `⚠️ KHÔNG TƯƠNG THÍCH: ${swapResult.validationNote}`;
+        } else if (swapResult.validationNote && swapResult.validationNote.toLowerCase() !== 'tương thích tốt') {
+            reasonText = `Lưu ý: ${swapResult.validationNote}`;
+        } else {
+             reasonText = "Người dùng chọn (OK)";
+        }
+
         newComponents[index] = {
             ...swapResult.updatedComponent,
             componentType: swapResult.updatedComponent.componentType === 'OTHER' ? originalType : swapResult.updatedComponent.componentType,
-            // Highlight validation result in reason
-            reason: `[${swapResult.isCompatible ? 'OK' : 'CẢNH BÁO'}] ${swapResult.updatedComponent.reason}` 
+            reason: reasonText,
+            isFixed: true // Manually swapped items become fixed
         };
 
         setDisplayedComponents(newComponents);
-        setEditingRowIndex(null); // Close edit mode
+        
+        // Only close if compatible. If not, keep open to show suggestion? 
+        // Better UX: Close but show warning on the row.
+        setEditingRowIndex(null); 
+
     } catch (error: any) {
         console.error("Swap validation error", error);
         setValidationError(error.message || "Lỗi kiểm tra sản phẩm");
@@ -273,17 +288,19 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
                         const otherStock = getOtherStock(comp.productCode, comp.warehouseCode);
                         const originalIndex = displayedComponents.findIndex(c => c.productCode === comp.productCode);
                         const isEditing = editingRowIndex === originalIndex;
-                        
+                        const isFixed = comp.isFixed;
+                        const reason = comp.reason || '';
+
                         return (
                         <React.Fragment key={idx}>
-                            <tr className={`transition-colors relative z-10 ${isEditing ? 'bg-blue-50' : 'hover:bg-slate-50'}`}>
+                            <tr className={`transition-colors relative z-10 ${isEditing ? 'bg-blue-50' : isFixed ? 'bg-blue-50/30' : 'hover:bg-slate-50'}`}>
                                 {/* Product Info */}
                                 <td className="px-4 py-3 align-top">
                                     {isEditing ? (
                                         <div className="space-y-2">
                                             <div className="flex items-center gap-2">
                                                 <Search className="w-4 h-4 text-blue-500 animate-pulse" />
-                                                <span className="text-xs font-bold text-blue-700">Nhập mã sản phẩm mới (ASUS, MSI,...)</span>
+                                                <span className="text-xs font-bold text-blue-700">Nhập mã sản phẩm mới</span>
                                             </div>
                                             <div className="flex gap-2">
                                                 <input 
@@ -303,7 +320,11 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
                                         </div>
                                     ) : (
                                         <div className="flex flex-col gap-1">
-                                            <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">{comp.componentType}</span>
+                                            <div className="flex items-center justify-between">
+                                                <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">{comp.componentType}</span>
+                                                {isFixed && <span className="text-[10px] text-blue-600 flex items-center gap-0.5 bg-blue-100 px-1 rounded"><Lock className="w-3 h-3" /> Cố định</span>}
+                                            </div>
+                                            
                                             <span className="font-medium text-slate-800 text-sm leading-snug">{comp.productName}</span>
                                             <div 
                                                 className="flex items-center gap-1 text-xs font-mono text-slate-500 bg-slate-100 w-fit px-1.5 py-0.5 rounded cursor-pointer hover:bg-blue-100 hover:text-blue-700 transition-colors mt-1"
@@ -313,22 +334,22 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
                                                 {copiedCode === comp.productCode ? <CheckCircle2 className="w-3 h-3 text-green-500" /> : <Copy className="w-3 h-3 opacity-50" />}
                                             </div>
                                             
-                                            {/* Show Analysis Warning in Red if Reason contains warning keywords */}
-                                            {comp.reason.includes('CẢNH BÁO') || comp.reason.includes('nghẽn') ? (
-                                                <div className="mt-1 text-xs text-red-600 flex items-start gap-1">
+                                            {/* WARNING & REASON */}
+                                            {reason.includes('KHÔNG TƯƠNG THÍCH') || reason.includes('CẢNH BÁO') || reason.includes('nghẽn') ? (
+                                                <div className="mt-1 text-xs text-red-600 flex items-start gap-1 bg-red-50 p-1 rounded border border-red-100">
                                                     <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
-                                                    {comp.reason}
+                                                    {reason}
                                                 </div>
                                             ) : null}
                                         </div>
                                     )}
                                 </td>
 
-                                {/* Warehouse & Transfer Logic */}
+                                {/* Warehouse Info */}
                                 <td className="px-2 py-3 align-top">
                                     {isEditing ? (
                                         <div className="text-xs text-slate-500 italic pt-2">
-                                            Hệ thống sẽ tự động quét kho, kiểm tra tương thích và báo giá mới.
+                                            Quét kho & Kiểm tra tương thích...
                                         </div>
                                     ) : (
                                         <div className="flex flex-col gap-2">
@@ -336,17 +357,17 @@ const ResultDisplay: React.FC<ResultDisplayProps> = ({ result, fullInventory }) 
                                                 <MapPin className="w-4 h-4 mt-0.5 shrink-0" />
                                                 <div className="leading-tight">
                                                     <span className="font-bold text-xs block">{comp.warehouseCode}</span>
-                                                    {!comp.reason.includes('CẢNH BÁO') && <span className="text-[10px] opacity-80 italic">{comp.reason}</span>}
+                                                    {!reason.includes('CẢNH BÁO') && !reason.includes('TƯƠNG THÍCH') && (
+                                                        <span className="text-[10px] opacity-80 italic">{reason}</span>
+                                                    )}
                                                 </div>
                                             </div>
-
                                             {comp.transferInfo && (
                                                 <div className="flex items-center gap-2 text-xs bg-amber-50 text-amber-800 p-1.5 rounded border border-amber-200 mt-1">
                                                     <Truck className="w-3 h-3 shrink-0" />
                                                     <span className="font-bold">{comp.transferInfo}</span>
                                                 </div>
                                             )}
-
                                             {otherStock.length > 0 && (
                                                 <div className="text-[10px] text-slate-500 pl-1">
                                                     <span className="font-semibold text-slate-400">Có tại kho khác:</span>

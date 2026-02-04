@@ -42,11 +42,23 @@ export interface BuildRequest {
   rawInput?: string; 
   requirementsImage?: string; 
 
-  // New Preferences
+  // Warehouse Strategy
+  warehouseStrategy: 'auto' | 'custom';
+  warehousePriorities: string[];
+
+  // Preferences
   platformPreference: 'intel' | 'amd' | 'auto';
   gpuPreference: 'nvidia' | 'amd' | 'auto';
-  targetSoftware: string; // Comma separated games/apps
-  needsSecondaryStorage: boolean; // Dual drive requirement
+  ramPreference: 'ddr4' | 'ddr5' | 'auto'; 
+  
+  // Fixed Components (User forces specific product codes)
+  fixedProductCodes: string; 
+  
+  // User Defined Rules (User explains code meanings)
+  customProductRules: string; // NEW
+
+  targetSoftware: string;
+  needsSecondaryStorage: boolean;
 
   // Common
   budget: number;
@@ -106,22 +118,30 @@ export interface BuildComponent {
   reason: string;
   transferInfo?: string; 
   alternatives?: ComponentAlternative[]; 
+  isFixed?: boolean; // NEW: Mark if user forced this item
 }
 
 export interface PerformanceMetric {
   softwareName: string;
-  estimatedPerformance: string; // e.g., "100+ FPS High Settings" or "Render 4K mượt"
-  upgradeSuggestion: string;    // e.g., "Lên RTX 4060 để đạt 144Hz"
+  estimatedPerformance: string;
+  upgradeSuggestion: string;
 }
 
 export interface BuildResult {
   mode: SearchMode;
   components: BuildComponent[];
   totalPrice: number;
-  analysis: string; // General analysis strategy
-  compatibilityAnalysis: string; // Specific check on Main/Chip/Ram/PSU
-  performanceAnalysis: PerformanceMetric[]; // FPS/Workload analysis
+  analysis: string;
+  compatibilityAnalysis: string;
+  performanceAnalysis: PerformanceMetric[];
   warnings: string[];
   questions: string[];
   appliedPromotions: string[];
+}
+
+export interface SwapValidationResult {
+  updatedComponent: BuildComponent;
+  validationNote: string;
+  isCompatible: boolean;
+  suggestion?: string; // AI suggestion if incompatible
 }
